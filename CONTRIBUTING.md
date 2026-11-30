@@ -7,7 +7,8 @@ Thanks for helping. Before a pull request:
 - A change to what the user sees comes with a screenshot.
 - Commit subjects follow conventional commits, short: `fix(sync): …`,
   `feat(sidebar): …`.
-- The app never writes the chain's sidebar, never lists tabs of private
+- The app changes the chain's sidebar and archive only through the core,
+  one change of the user's at a time, never lists tabs of private
   spaces for other devices, and contacts a site only when one of its pages
   is opened. A change must keep that true.
 - What both apps share lives in
