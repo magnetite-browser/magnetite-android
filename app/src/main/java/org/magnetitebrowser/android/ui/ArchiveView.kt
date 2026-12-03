@@ -58,12 +58,7 @@ fun ArchiveView(browser: Browser, onDone: () -> Unit) {
             ArchivedRow(
                 tab,
                 onOpen = {
-                    // Back among the Today tabs of its space, for the whole
-                    // chain, and open here.
-                    browser.change { it.restore(tab.id) }
-                    // Shown as the Today tab it is again: closing it here
-                    // keeps that one.
-                    browser.open(tab.url, origin = tab.id)
+                    browser.restore(tab)
                     onDone()
                 },
                 onRemove = { browser.change { it.forgetArchived(tab.id) } },

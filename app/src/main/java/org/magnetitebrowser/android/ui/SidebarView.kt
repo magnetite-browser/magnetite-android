@@ -109,8 +109,8 @@ import uniffi.magnetite_mobile_core.Row as PinnedRow
  * (`onClose` closes it), and on a wide screen the column beside it.
  *
  * In a chain, holding an item renames or removes it, and "+" beside the
- * spaces adds one. A desktop of the chain makes the change (`Sync`); until
- * then it shows with a mark that it waits.
+ * spaces adds one. The phone writes the change into the chain (`Sync`);
+ * until then it shows with a mark that it waits.
  */
 @Composable
 fun SidebarView(

@@ -168,10 +168,15 @@ class JoinAndBrowseTest {
 
         // A favorite removed here goes to the chain's archive, and a tap
         // there brings it back as a tab and takes it out of the archive.
+        // It comes back in its own space (Home, the first of its profile's),
+        // also when another space is in front.
         find(By.text("Wiki")).longClick()
         tap(By.text("Remove from Favorites"))
         assertTrue(device.wait(Until.gone(By.text("Wiki")), 5_000))
         assertTrue(device.wait(Until.gone(By.desc("Waiting to sync")), 10_000))
+        // The sheet over a page is a window of its own, without test tags.
+        tap(By.desc("Work"))
+        find(By.text("GitHub"))
         tap(By.desc("Settings"))
         tap(By.text("Archive…"))
         find(By.text("Search Archive"))
@@ -181,6 +186,7 @@ class JoinAndBrowseTest {
         find(By.textContains("wikipedia.org"), 30_000)
         keep("14-brought-back")
         tap(By.desc("Tabs"))
+        find(By.text("OpenStreetMap"))
         assertTrue(device.wait(Until.gone(By.desc("Waiting to sync")), 10_000))
         tap(By.desc("Settings"))
         tap(By.text("Archive…"))
@@ -258,13 +264,15 @@ class JoinAndBrowseTest {
 
     /**
      * The demo server plays a desktop: `take` takes over every listed tab,
-     * `apply` makes the changes the phones asked for. Returns how many.
+     * `apply` makes the changes the phones asked for. Returns how many; an
+     * answer that is no number fails the test.
      */
     private fun demo(action: String): Int {
         val request = URL("$server/demo/$action").openConnection() as HttpURLConnection
         request.requestMethod = "POST"
+        val answer = request.inputStream.bufferedReader().readText().trim()
         // More than this phone's when the server still holds an earlier run's phone.
-        return request.inputStream.bufferedReader().readText().trim().toIntOrNull() ?: 0
+        return checkNotNull(answer.toIntOrNull()) { "the demo server answered “$answer” to $action" }
     }
 
     /** A picture of the screen, kept in the app's files (`scripts/test.sh` fetches them). */

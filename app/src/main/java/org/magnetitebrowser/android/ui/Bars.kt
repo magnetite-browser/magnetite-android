@@ -481,7 +481,7 @@ fun PageMenu(browser: Browser, page: WebPage, floating: Boolean) {
                 onClick = closing { page.askDesktopSite(!page.desktopSite) },
             )
         },
-        // A desktop of the chain makes these (`Sync`).
+        // Changes to the chain's sidebar (`Sync`).
         if (space != null && (canPin || canFavor)) {
             {
                 if (canPin) {

@@ -149,9 +149,8 @@ class Sync(context: Context) {
         val device = device()
         return try {
             val taken = withContext(Dispatchers.IO) { exchange(server, code, device, tabs, dir) }
-            // What was written is no longer waiting. Not after leaving the
-            // chain meanwhile: the core's folder is empty then.
-            if (joined) show()
+            // What was written is no longer waiting.
+            show()
             taken
         } catch (e: Exception) {
             lastError = text(e)
@@ -191,22 +190,27 @@ class Sync(context: Context) {
         cached(it)
     }
 
-    /** Show the sidebar and archive as the core keeps them now. */
+    /**
+     * Show the sidebar and archive as the core keeps them now. Not after
+     * leaving the chain while they were read: that chain's would show again.
+     */
     private suspend fun show() {
         val (kept, closed) = withContext(Dispatchers.IO) {
             runCatching { cached(dir) }.getOrNull() to runCatching { cachedArchive(dir) }.getOrNull()
         }
+        if (!joined) return
         kept?.let { sidebar = it }
         closed?.let { archive = it }
     }
 
     /**
      * Keep a change until it is written (`make` gets the core's folder) and
-     * show the sidebar and archive with it.
+     * show the sidebar and archive with it; as `show`, not after leaving.
      */
     private suspend fun change(make: (String) -> Sidebar?) {
         try {
             val (shown, closed) = withContext(Dispatchers.IO) { make(dir) to cachedArchive(dir) }
+            if (!joined) return
             shown?.let { sidebar = it }
             archive = closed
         } catch (e: Exception) {
