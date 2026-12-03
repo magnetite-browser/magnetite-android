@@ -258,18 +258,17 @@ class Browser(
 
     /**
      * Bring archived tab `tab` back as a Today tab of its space, for the
-     * whole chain, and show it here in that space, with that space's
-     * profile. The core knows the space (the first one when its own is
-     * gone), so it opens once the core has made the change; in the space in
-     * front when the change failed.
+     * whole chain, and open its address here in that space, with that
+     * space's profile. The core knows the space (the first one when its own
+     * is gone), so it opens once the core has made the change; in the space
+     * in front when the change failed. Always a new tab: one still open from
+     * the item may show another page by now.
      */
     fun restore(tab: Archived) {
         scope.launch {
             sync.restore(tab.id)
-            val back = sync.sidebar?.spaces?.firstNotNullOfOrNull { space ->
-                space.today.firstOrNull { it.id == tab.id }?.let { it to space.id }
-            }
-            if (back != null) open(back.first, back.second) else open(tab.url)
+            val space = sync.sidebar?.spaces?.firstOrNull { space -> space.today.any { it.id == tab.id } }
+            if (space != null) open(tab.url, origin = tab.id, space = space.id) else open(tab.url)
             shareTabs()
         }
     }
