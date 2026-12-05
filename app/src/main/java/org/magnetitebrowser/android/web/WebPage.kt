@@ -12,6 +12,7 @@ import android.os.Looper
 import android.os.Message
 import android.os.SystemClock
 import android.view.MotionEvent
+import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
@@ -19,6 +20,7 @@ import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.runtime.getValue
@@ -28,14 +30,23 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.core.net.toUri
+import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewCompat
 import org.json.JSONArray
+import java.io.ByteArrayInputStream
+import org.magnetitebrowser.android.model.Address
+import org.magnetitebrowser.android.model.ContentBlocker
+import org.magnetitebrowser.android.model.Downloads
 import org.magnetitebrowser.android.model.Favicons
+import org.magnetitebrowser.android.model.SiteZoom
 
 /**
  * One tab's page: the web view and what the bars show of it. `profile` names
  * the engine's profile its cookies and logins live in (none: the default
- * one); a `private` page leaves no site icon.
+ * one); a `private` page leaves no site icon, and keeps neither the text
+ * size chosen for a site nor its downloads in the list. `blocker` says
+ * which of its requests are not made, `downloads` takes the files it
+ * downloads, `zoom` keeps the text size of its site.
  */
 // A `profile` is only given where the web engine has profiles (see `Browser`).
 @SuppressLint("SetJavaScriptEnabled", "RequiresFeature")
@@ -45,6 +56,9 @@ class WebPage(
     private val profile: String?,
     private val private: Boolean,
     private val host: Host,
+    private val blocker: ContentBlocker,
+    private val downloads: Downloads,
+    private val zoom: SiteZoom,
 ) {
     /** What a page needs of the activity it is shown in. */
     interface Host {
@@ -129,8 +143,24 @@ class WebPage(
 
     /** Called when the address or title changed. */
     var changed: ((url: String, title: String) -> Unit)? = null
-    /** Called when the page wants `url` in a new tab. */
-    var opensTab: ((url: String) -> Unit)? = null
+    /**
+     * Called when the page went to an address: a page loaded, or the page
+     * changed its address itself. With the title it has then, if any.
+     */
+    var visited: ((url: String, title: String) -> Unit)? = null
+    /** Called when the page named itself. */
+    var named: ((url: String, title: String) -> Unit)? = null
+    /** Called when the page wants `url` in a new tab; `behind`: behind the one in front. */
+    var opensTab: ((url: String, behind: Boolean) -> Unit)? = null
+    /** Called when the tab was opened only for a download, which it handed on: the empty tab goes. */
+    var closes: (() -> Unit)? = null
+    /** Called when a page has loaded. */
+    var finished: (() -> Unit)? = null
+    /** The page the view went to is on screen: before that the view shows nothing, or still the page before. */
+    var painted = false
+        private set
+    /** The address the page is at, for the web engine's threads (`Navigation.shouldInterceptRequest`). */
+    @Volatile private var at = url
     /** Called when the engine's process for this page died: the view is of no use any more. */
     var died: (() -> Unit)? = null
 
@@ -148,6 +178,8 @@ class WebPage(
         webChromeClient = Chrome()
         setFindListener { current, count, _ -> matches = Matches(if (count > 0) current + 1 else 0, count) }
         setOnLongClickListener { held() }
+        setDownloadListener { address, agent, disposition, type, _ -> download(address, agent, disposition, type) }
+        if (Address.isWeb(url)) blocker.serve()
         loadUrl(url)
     }
     private val mobileAgent = view.settings.userAgentString
@@ -178,15 +210,51 @@ class WebPage(
         view.loadUrl(url)
     }
 
-    /** Make the page's text larger (`steps` > 0) or smaller, by tenths, from 50 to 300 percent. */
-    fun sizeText(steps: Int) {
-        textSize = ((textSize + 5) / 10 * 10 + steps * 10).coerceIn(50, 300)
-        view.settings.textZoom = textSize
+    /**
+     * Make the page's text larger (`steps` > 0) or smaller, by tenths, from
+     * 50 to 300 percent. The size is the site's: kept for its pages
+     * (`SiteZoom`), in every tab.
+     */
+    fun sizeText(steps: Int) = giveTextSize(((textSize + 5) / 10 * 10 + steps * 10).coerceIn(50, 300))
+
+    fun resetTextSize() = giveTextSize(siteTextSize)
+
+    private fun giveTextSize(to: Int) {
+        textSize = to
+        view.settings.textZoom = to
+        // A private page's size is its own: nothing of it is kept.
+        if (!private) zoom.keep(to.takeIf { it != siteTextSize }, url)
     }
 
-    fun resetTextSize() {
-        textSize = siteTextSize
-        view.settings.textZoom = textSize
+    /** The site whose text size the page has. */
+    private var sizedHost: String? = null
+
+    /**
+     * The page went to `url`: its site's size, unless this is a private
+     * page, which keeps the size it was given until it leaves the site.
+     */
+    private fun sized(url: String) {
+        val host = url.toUri().host
+        val size = if (!private || host != sizedHost) zoom.of(url) ?: siteTextSize else textSize
+        sizedHost = host
+        if (size == textSize) return
+        textSize = size
+        view.settings.textZoom = size
+    }
+
+    /**
+     * The page asks to download the file at `address`. A tab that never
+     * showed a page was opened for the download, and goes.
+     */
+    private fun download(address: String, agent: String, disposition: String?, type: String?) {
+        val cookies = profile?.let { ProfileStore.getInstance().getProfile(it)?.cookieManager } ?: CookieManager.getInstance()
+        downloads.start(
+            Downloads.Source(
+                address, agent, disposition, type, cookies.getCookie(address),
+                referer = url.takeIf(Address::isWeb), listed = !private,
+            ),
+        )
+        if (view.copyBackForwardList().size == 0) closes?.invoke()
     }
 
     fun startFinding() {
@@ -319,13 +387,37 @@ class WebPage(
             loading = true
             failure = null
             reading = false
+            painted = false
+            at = url
+            sized(url)
         }
 
-        override fun onPageCommitVisible(view: WebView, url: String) = loaded()
+        /**
+         * What the page loads, asked on the web engine's threads: a request
+         * the filter lists block gets an empty answer. Never the page's
+         * own address: the page the reader opens is not blocked, as on the
+         * desktop.
+         */
+        override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+            val address = request.url.toString()
+            if (request.isForMainFrame || request.url.scheme?.lowercase() !in setOf("http", "https", "ws", "wss")) return null
+            val page = at.takeIf(Address::isWeb) ?: return null
+            if (!blocker.blocks(address, page, kind(request), request.method)) return null
+            return WebResourceResponse("text/plain", "utf-8", 403, "Blocked", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+        }
+
+        override fun onPageCommitVisible(view: WebView, url: String) {
+            painted = true
+            loaded()
+        }
 
         override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
             this@WebPage.url = url
+            at = url
+            sized(url)
             history()
+            // While it loads, the title is still the last page's; the new one names itself later.
+            if (Address.isWeb(url)) visited?.invoke(url, if (loading) "" else title)
             changed?.invoke(url, title)
             // A loaded page that changed its address itself may have changed its colour too.
             if (!loading) readTopColor()
@@ -335,6 +427,7 @@ class WebPage(
             loading = false
             history()
             loaded()
+            finished?.invoke()
         }
 
         override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
@@ -354,6 +447,7 @@ class WebPage(
 
         override fun onReceivedTitle(view: WebView, title: String?) {
             this@WebPage.title = title.orEmpty()
+            if (Address.isWeb(url)) named?.invoke(url, this@WebPage.title)
             changed?.invoke(url, this@WebPage.title)
         }
 
@@ -370,7 +464,7 @@ class WebPage(
             val probe = inProfile(WebView(activity))
             probe.webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                    if (request.url.scheme?.lowercase() in setOf("http", "https")) opensTab?.invoke(request.url.toString())
+                    if (request.url.scheme?.lowercase() in setOf("http", "https")) opensTab?.invoke(request.url.toString(), false)
                     view.destroy()
                     return true
                 }
@@ -427,6 +521,37 @@ class WebPage(
                 it.cancel()
                 asking = null
             }
+        }
+    }
+
+    /**
+     * What kind of thing `request` asks for, in the filter engine's names.
+     * The web view does not say, so it is read from what the request
+     * accepts and from the address's ending, as far as they tell.
+     */
+    private fun kind(request: WebResourceRequest): String {
+        val headers = request.requestHeaders.mapKeys { it.key.lowercase() }
+        when (headers["sec-fetch-dest"]) {
+            "script" -> return "script"
+            "style" -> return "stylesheet"
+            "image" -> return "image"
+            "font" -> return "font"
+            "iframe", "frame" -> return "sub_frame"
+            "audio", "video" -> return "media"
+            "empty" -> return "xmlhttprequest"
+        }
+        if (request.url.scheme?.lowercase() in setOf("ws", "wss")) return "websocket"
+        val accept = headers["accept"].orEmpty()
+        val ending = request.url.path.orEmpty().substringAfterLast('.', "").lowercase()
+        return when {
+            accept.startsWith("text/css") || ending == "css" -> "stylesheet"
+            accept.startsWith("image/") || ending in setOf("png", "jpg", "jpeg", "gif", "webp", "svg", "ico", "avif") -> "image"
+            ending in setOf("js", "mjs") -> "script"
+            ending in setOf("woff", "woff2", "ttf", "otf") -> "font"
+            accept.startsWith("text/html") -> "sub_frame"
+            ending in setOf("mp4", "webm", "mp3", "m4a", "ogg", "m3u8") -> "media"
+            headers["x-requested-with"] == "XMLHttpRequest" || accept.startsWith("application/json") -> "xmlhttprequest"
+            else -> "other"
         }
     }
 

@@ -45,7 +45,7 @@ fun SpaceIcon(space: Space, size: Dp, modifier: Modifier = Modifier) {
 
 /** The drawable in place of the desktop glyph `icon` names. */
 @DrawableRes
-private fun glyph(icon: String?): Int? {
+internal fun glyph(icon: String?): Int? {
     icon ?: return null
     val lower = icon.lowercase()
     val name = when {
@@ -72,6 +72,8 @@ private val glyphs = mapOf(
     "github" to R.drawable.ic_space_github, "diamond" to R.drawable.ic_space_diamond,
     "circle" to R.drawable.ic_space_circle, "square" to R.drawable.ic_space_square,
     "triangle" to R.drawable.ic_space_triangle,
+    // The phone's private space (the desktop draws a mask for its own).
+    "mask" to R.drawable.ic_space_mask,
 )
 
 private val aliases = mapOf(

@@ -6,17 +6,27 @@ import android.content.Context
 import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitTouchSlopOrCancellation
+import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -45,7 +55,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
@@ -54,25 +63,25 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Share
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -82,16 +91,24 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.Painter
-import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -106,12 +123,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.launch
 import org.magnetitebrowser.android.R
 import org.magnetitebrowser.android.model.Address
 import org.magnetitebrowser.android.model.Browser
+import org.magnetitebrowser.android.model.Tab
+import org.magnetitebrowser.android.model.page
 import org.magnetitebrowser.android.web.WebPage
-import uniffi.magnetite_mobile_core.RowItem
+import kotlin.math.abs
 
 // Narrow screens
 
@@ -121,16 +142,27 @@ val PhoneBarHeight = 64.dp
 private enum class PhoneBarLook { Full, Small, Find, Aside }
 
 /**
- * The bar of a narrow screen, below the page on a strip of its colour: back,
- * the address, the page's menu and the way to the sidebar (`onSidebar`).
- * While the reader scrolls down into a page it shrinks to the site's name,
- * and Find on Page's bar takes its place while finding. It sits on the
- * keyboard while the address is typed, with what the text could mean just
- * above it, and steps aside while a field of the page has the keyboard.
+ * The bar of a narrow screen, below the page on a strip of its colour: back
+ * (and forward, while there is a page that way), the address, the page's
+ * menu and the way to the sidebar (`onSidebar`). While the reader scrolls
+ * down into a page it shrinks to the site's name, and Find on Page's bar
+ * takes its place while finding. It sits on the keyboard while the address
+ * is typed, with what the text could mean just above it, and steps aside
+ * while a field of the page has the keyboard. A swipe along it goes through
+ * the space's tabs (`swipe`), one up it opens the sidebar. The download that
+ * runs shows in a card above it (`onDownloads` opens the list).
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun PhoneBar(browser: Browser, page: WebPage?, address: AddressState, onSidebar: () -> Unit, modifier: Modifier = Modifier) {
+fun PhoneBar(
+    browser: Browser,
+    page: WebPage?,
+    address: AddressState,
+    swipe: BarSwipe,
+    onSidebar: () -> Unit,
+    onDownloads: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     // Where the keyboard is going, so the bar does not wait for it to finish moving.
     val keyboard = WindowInsets.imeAnimationTarget.getBottom(LocalDensity.current) > 0
     val look = when {
@@ -140,6 +172,9 @@ fun PhoneBar(browser: Browser, page: WebPage?, address: AddressState, onSidebar:
         page?.reading == true -> PhoneBarLook.Small
         else -> PhoneBarLook.Full
     }
+    val context = LocalContext.current
+    // A copied link is there to offer while typing; asked as typing starts.
+    val copied = remember(address.editing) { address.editing && linkCopied(context) }
     Column(
         modifier
             .windowInsetsPadding(
@@ -153,17 +188,22 @@ fun PhoneBar(browser: Browser, page: WebPage?, address: AddressState, onSidebar:
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         if (address.editing) {
-            SuggestionList(browser, address.text.text, address::finish, Modifier.weight(1f, fill = false).fillMaxWidth())
+            SuggestionList(browser, address.text.text, address::finish, Modifier.weight(1f, fill = false).fillMaxWidth(), copied)
+        } else if (look == PhoneBarLook.Full || look == PhoneBarLook.Small) {
+            // Above the bar, not in it: the keyboard simply covers it.
+            DownloadCard(browser, Modifier.fillMaxWidth(), onOpen = onDownloads)
         }
-        Bar(browser, page, address, look, onSidebar)
+        Bar(browser, page, address, look, swipe, onSidebar)
     }
 }
 
 /** The narrow bar's row in its `look`, changing from one to the next. */
 @Composable
-private fun Bar(browser: Browser, page: WebPage?, address: AddressState, look: PhoneBarLook, onSidebar: () -> Unit) {
+private fun Bar(browser: Browser, page: WebPage?, address: AddressState, look: PhoneBarLook, swipe: BarSwipe, onSidebar: () -> Unit) {
     AnimatedContent(
         look,
+        // Anywhere on the bar, its buttons too, and the small bar as the whole one.
+        Modifier.swiped(browser, swipe, on = page != null && !address.editing && look != PhoneBarLook.Find, up = onSidebar),
         transitionSpec = { (fadeIn() + scaleIn(initialScale = 0.9f)) togetherWith fadeOut() },
         contentAlignment = Alignment.BottomCenter,
         label = "bar",
@@ -175,13 +215,15 @@ private fun Bar(browser: Browser, page: WebPage?, address: AddressState, look: P
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (page != null && !address.editing) {
-                    Floating {
-                        IconButton(onClick = { page.view.goBack() }, enabled = page.canGoBack) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
-                        }
+                    Floating { HistoryButton(page, forward = false) }
+                    // Only while there is a page to go forward to: the address has the room otherwise.
+                    AnimatedVisibility(page.canGoForward, enter = fadeIn() + scaleIn(), exit = fadeOut() + scaleOut()) {
+                        Floating { HistoryButton(page, forward = true) }
                     }
                 }
-                Floating(Modifier.weight(1f)) { AddressField(browser, page, address) }
+                SwipedAddress(browser, page, address, swipe, Modifier.weight(1f)) { field ->
+                    Floating(Modifier.fillMaxWidth(), content = field)
+                }
                 if (address.editing) {
                     Floating { IconButton(onClick = address::stop) { Icon(Icons.Default.Close, "Cancel") } }
                 } else if (page != null) {
@@ -192,6 +234,136 @@ private fun Bar(browser: Browser, page: WebPage?, address: AddressState, look: P
             PhoneBarLook.Small -> page?.let { SiteLabel(it) }
             PhoneBarLook.Find -> page?.let { FindBar(it, Modifier.fillMaxWidth()) }
             PhoneBarLook.Aside -> Spacer(Modifier)
+        }
+    }
+}
+
+/**
+ * A swipe along a bar, through the space's tabs: how far it has pulled the
+ * address aside, and the room the address has there. The page goes along
+ * by `slide` (`RootView`).
+ */
+@Stable
+class BarSwipe {
+    /** How far the address is pulled aside, in pixels: below 0 towards the newer tab. */
+    var pull by mutableFloatStateOf(0f)
+    /** The width the address has between the buttons, in pixels. */
+    var slot by mutableFloatStateOf(0f)
+
+    /** The way a swipe goes to the next tab: the address's room, also for the small bar, which has none of its own. */
+    val way get() = if (slot > 0) slot else 720f
+
+    /** The share of the way gone: below 0 towards the newer tab. */
+    val slide get() = pull / way
+}
+
+/**
+ * Makes a bar, or a part of it, take the swipe through the space's tabs as
+ * they lie in a row, the newest last: to the left shows the next newer one,
+ * and past the newest a new tab; to the right the next older one. A swipe
+ * up runs `up`. Not `on`: no swipe (typing, no page). The bar's buttons
+ * still take their taps: only a finger that moves is the swipe's.
+ */
+@Composable
+private fun Modifier.swiped(browser: Browser, swipe: BarSwipe, on: Boolean, up: (() -> Unit)? = null): Modifier {
+    val scope = rememberCoroutineScope()
+    val haptics = LocalHapticFeedback.current
+    val whenUp by rememberUpdatedState(up)
+    if (!on) return this
+    return pointerInput(browser, swipe) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            var total = Offset.Zero
+            val start = awaitTouchSlopOrCancellation(down.id) { change, over ->
+                change.consume()
+                total = over
+            } ?: return@awaitEachGesture
+            val speed = VelocityTracker()
+            speed.addPosition(start.uptimeMillis, start.position)
+            // Along the bar from its start, or it is no swipe through the tabs.
+            val along = abs(total.x) >= abs(total.y)
+            val ended = drag(start.id) { change ->
+                total += change.positionChange()
+                speed.addPosition(change.uptimeMillis, change.position)
+                change.consume()
+                if (along) {
+                    val across = total.x.coerceIn(-swipe.way, swipe.way)
+                    // No tab that way: the address only gives a little.
+                    swipe.pull = if (across > 0 && browser.neighbour(newer = false) == null) across / 5 else across
+                }
+            }
+            val (across, rise) = total.x to -total.y
+            // A short quick swipe counts as a long slow one, but not a mere twitch.
+            val far = abs(across) > 56.dp.toPx() || (abs(across) > 24.dp.toPx() && abs(speed.calculateVelocity().x) > 600.dp.toPx())
+            val tab = browser.neighbour(newer = across < 0)
+            if (!ended || !along || !far || abs(across) < 2 * abs(rise) || (tab == null && across > 0)) {
+                scope.settle(swipe, 0f)
+                if (ended && rise > 40.dp.toPx() && rise > 2 * abs(across)) whenUp?.invoke()
+                return@awaitEachGesture
+            }
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            val from = browser.frontTab
+            scope.launch {
+                // The next one takes the whole room, then is the address.
+                animate(swipe.pull, if (across < 0) -swipe.way else swipe.way, animationSpec = tween(250)) { value, _ -> swipe.pull = value }
+                swipe.pull = 0f
+                // Meanwhile another device may have taken one of the two tabs: then the one in front stays.
+                if (browser.front != from?.id) return@launch
+                if (tab != null) {
+                    browser.tabs.firstOrNull { it.id == tab.id }?.let(browser::show)
+                } else {
+                    // In the space of the tab swiped from, not the one the
+                    // sidebar shows: past a private tab, a private one.
+                    browser.newTab(browser.spaces.firstOrNull { it.id == from?.space })
+                }
+            }
+        }
+    }
+}
+
+/** Let the address, and the page with it, go to `pull`. */
+private fun CoroutineScope.settle(swipe: BarSwipe, pull: Float) = launch {
+    animate(swipe.pull, pull, animationSpec = tween(300)) { value, _ -> swipe.pull = value }
+}
+
+/**
+ * The address of a bar that can be swiped (`swiped`), on the ground `ground`
+ * gives it. During a swipe the address goes with the finger, and what the
+ * swipe brings in follows it from the other side: the site of the tab
+ * beside the one in front, to the left "New Tab" past the newest.
+ */
+@Composable
+private fun SwipedAddress(
+    browser: Browser,
+    page: WebPage?,
+    address: AddressState,
+    swipe: BarSwipe,
+    modifier: Modifier = Modifier,
+    ground: @Composable (field: @Composable () -> Unit) -> Unit,
+) {
+    Box(modifier.onSizeChanged { swipe.slot = it.width.toFloat() }) {
+        ground {
+            val pull = swipe.pull
+            Box(Modifier.clip(CircleShape)) {
+                AddressField(browser, page, address, Modifier.graphicsLayer { translationX = pull })
+                val next = when {
+                    pull == 0f -> null
+                    else -> browser.neighbour(newer = pull < 0)?.let { Address.site(it.url) } ?: "New Tab".takeIf { pull < 0 }
+                }
+                if (next != null) {
+                    // A gap between the two, so they read as two tabs.
+                    val gap = with(LocalDensity.current) { 32.dp.toPx() }
+                    Box(
+                        Modifier
+                            .matchParentSize()
+                            .graphicsLayer { translationX = pull + (if (pull < 0) 1 else -1) * (swipe.slot + gap) }
+                            .clearAndSetSemantics {},
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(next, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
         }
     }
 }
@@ -210,18 +382,25 @@ private fun SiteLabel(page: WebPage) {
     }
 }
 
-/** The way to the sidebar: the number of tabs open in the space in front, in its colour. */
+/**
+ * The way to the sidebar: the number of tabs open in the space in front, in
+ * its colour. A new tab and closing are in the tab's sheet (`TabSheet`).
+ */
 @Composable
 private fun TabsButton(browser: Browser, onClick: () -> Unit) {
     val count = browser.tabs(browser.space).size
-    IconButton(
-        onClick,
-        Modifier.semantics {
-            contentDescription = "Tabs"
-            stateDescription = "$count"
-        },
+    val tint = MaterialTheme.colorScheme.primary
+    Box(
+        Modifier
+            .size(48.dp)
+            .clip(CircleShape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics {
+                contentDescription = "Tabs"
+                stateDescription = "$count"
+            },
+        contentAlignment = Alignment.Center,
     ) {
-        val tint = MaterialTheme.colorScheme.primary
         Box(
             Modifier.size(22.dp).border(2.dp, tint, RoundedCornerShape(7.dp)).clearAndSetSemantics {},
             contentAlignment = Alignment.Center,
@@ -251,11 +430,12 @@ fun Floating(modifier: Modifier = Modifier, shape: Shape = CircleShape, content:
 
 /**
  * The bar above the page on a wide screen (a tablet), beside the sidebar
- * column, which its first button shows and hides (`onSidebar`). What the
- * typed text could mean shows below it, over the page (`RootView`).
+ * column, which its first button shows and hides (`onSidebar`). Its address
+ * is swiped through the tabs as a phone's bar is. What the typed text could
+ * mean shows below it, over the page (`RootView`).
  */
 @Composable
-fun TopBar(browser: Browser, page: WebPage?, address: AddressState, onSidebar: () -> Unit) {
+fun TopBar(browser: Browser, page: WebPage?, address: AddressState, swipe: BarSwipe, onSidebar: () -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -265,21 +445,16 @@ fun TopBar(browser: Browser, page: WebPage?, address: AddressState, onSidebar: (
     ) {
         IconButton(onClick = onSidebar) { Icon(painterResource(R.drawable.ic_sidebar), "Sidebar") }
         if (page != null) {
-            IconButton(onClick = { page.view.goBack() }, enabled = page.canGoBack) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
-            }
-            IconButton(onClick = { page.view.goForward() }, enabled = page.canGoForward) {
-                Icon(Icons.AutoMirrored.Filled.ArrowForward, "Forward")
-            }
+            HistoryButton(page, forward = false)
+            HistoryButton(page, forward = true)
         }
         Box(Modifier.weight(1f).padding(horizontal = 6.dp), contentAlignment = Alignment.Center) {
-            AddressField(
-                browser, page, address,
-                Modifier
-                    .widthIn(max = 640.dp)
-                    .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape),
-            )
+            SwipedAddress(
+                browser, page, address, swipe,
+                Modifier.widthIn(max = 640.dp).fillMaxWidth().swiped(browser, swipe, on = page != null && !address.editing),
+            ) { field ->
+                Box(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape)) { field() }
+            }
         }
         if (page != null) PageMenu(browser, page, floating = false)
     }
@@ -332,9 +507,11 @@ fun rememberAddressState(browser: Browser): AddressState {
 }
 
 /**
- * The address of the page in front: its site while browsing (reloading is
- * in the page's menu), a text field while typing. A tap on the site starts
- * typing. Along its bottom edge, how far the page loaded.
+ * The address of the page in front: its site while browsing, between the
+ * site's menu and a button to reload it (or stop it loading), a text field
+ * while typing. A tap on the site starts typing; held, it offers to copy
+ * the address, and to go to what was copied. Along its bottom edge, how far
+ * the page loaded.
  */
 @Composable
 fun AddressField(browser: Browser, page: WebPage?, address: AddressState, modifier: Modifier = Modifier) {
@@ -348,12 +525,14 @@ fun AddressField(browser: Browser, page: WebPage?, address: AddressState, modifi
     BackHandler(address.editing) { address.stop() }
 
     Box(modifier.clip(CircleShape).height(48.dp)) {
-        Row(Modifier.fillMaxSize().padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxSize().padding(start = if (typing) 16.dp else 0.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             if (typing) {
                 Icon(
                     Icons.Default.Search, null, Modifier.padding(end = 10.dp).size(20.dp),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            } else if (page != null) {
+                SiteMenu(browser, page)
             }
             Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.CenterStart) {
                 BasicTextField(
@@ -385,13 +564,20 @@ fun AddressField(browser: Browser, page: WebPage?, address: AddressState, modifi
                 )
                 if (!typing && page != null) {
                     // Over the field, so that a tap does not place the cursor in it.
-                    SiteName(page, Modifier.matchParentSize().clickable(onClickLabel = "Edit the address") { address.edit(page.url) })
+                    SiteName(browser, page, Modifier.matchParentSize()) { address.edit(page.url) }
                 } else if (address.text.text.isEmpty()) {
                     Text("Search or enter address", color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                 }
             }
-            if (page != null && !typing && page.loading) {
-                IconButton(onClick = { page.view.stopLoading() }) { Icon(Icons.Default.Close, "Stop") }
+            if (page != null && !typing) {
+                // One place for both: stop while the page loads, else reload.
+                if (page.loading) {
+                    IconButton(onClick = { page.view.stopLoading() }) { Icon(Icons.Default.Close, "Stop") }
+                } else {
+                    IconButton(onClick = page::reload) {
+                        Icon(Icons.Default.Refresh, "Reload", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
             } else if (address.editing && address.text.text.isNotEmpty()) {
                 IconButton(onClick = { address.text = TextFieldValue() }) {
                     Icon(Icons.Default.Clear, "Clear", tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -408,119 +594,159 @@ fun AddressField(browser: Browser, page: WebPage?, address: AddressState, modifi
     }
 }
 
-/** The site's name, in the middle; a page without https says so. */
+/**
+ * The site's name, in the middle; a private tab and a page without https
+ * say so. A tap runs `edit`; held, it offers to go to what is copied
+ * (whatever it is: an address is gone to, other text searched for) and to
+ * copy the page's address.
+ */
 @Composable
-private fun SiteName(page: WebPage, modifier: Modifier) {
-    Row(modifier, horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-        if (page.url.startsWith("http:")) {
-            Icon(
-                painterResource(R.drawable.ic_not_secure), "Not secure", Modifier.padding(end = 4.dp).size(14.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+private fun SiteName(browser: Browser, page: WebPage, modifier: Modifier, edit: () -> Unit) {
+    val context = LocalContext.current
+    var shown by remember { mutableStateOf(false) }
+    Box(modifier) {
+        Row(
+            Modifier.fillMaxSize().combinedClickable(onClickLabel = "Edit the address", onLongClick = { shown = true }, onClick = edit),
+            horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
+        ) {
+            val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+            if (browser.frontTab?.let(browser::isPrivate) == true) {
+                Icon(painterResource(R.drawable.ic_space_mask), "Private", Modifier.padding(end = 4.dp).size(14.dp), tint = quiet)
+            }
+            if (page.url.startsWith("http:")) {
+                Icon(painterResource(R.drawable.ic_not_secure), "Not secure", Modifier.padding(end = 4.dp).size(14.dp), tint = quiet)
+            }
+            Text(Address.site(page.url), fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        Text(
-            Address.site(page.url), fontWeight = FontWeight.Medium,
-            maxLines = 1, overflow = TextOverflow.Ellipsis,
+        DropdownMenu(expanded = shown, onDismissRequest = { shown = false }) {
+            // Asking whether there is something does not read it.
+            val clipboard = context.getSystemService(ClipboardManager::class.java)
+            if (clipboard?.hasPrimaryClip() == true) {
+                MenuEntry("Paste and Go", painterResource(R.drawable.ic_paste)) {
+                    shown = false
+                    clipboard.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.let(browser::go)
+                }
+            }
+            MenuEntry("Copy Link", painterResource(R.drawable.ic_link)) {
+                shown = false
+                copy(context, browser.links.shared(page.url))
+            }
+        }
+    }
+}
+
+/** The way to what belongs to the site in front, at the start of its address: a sheet (`SiteSheet`). */
+@Composable
+private fun SiteMenu(browser: Browser, page: WebPage) {
+    var shown by remember { mutableStateOf(false) }
+    // Sliders, for settings: a shield or a lock here would read as the state of the connection.
+    IconButton(onClick = { shown = true }) {
+        Icon(painterResource(R.drawable.ic_site_settings), "Site Settings", Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    if (shown) SiteSheet(browser, page) { shown = false }
+}
+
+/** A row of a menu: its `label` after its `icon`; `danger`: in the error colour. */
+@Composable
+private fun MenuEntry(label: String, icon: Painter, danger: Boolean = false, onClick: () -> Unit) = DropdownMenuItem(
+    text = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+    leadingIcon = { Icon(icon, null, Modifier.size(24.dp)) },
+    colors = if (danger) {
+        MenuDefaults.itemColors(textColor = MaterialTheme.colorScheme.error, leadingIconColor = MaterialTheme.colorScheme.error)
+    } else {
+        MenuDefaults.itemColors()
+    },
+    onClick = onClick,
+)
+
+/**
+ * A round button of a bar that does `onClick` and, held, opens `menu`
+ * (which gets what closes it); without `enabled` it does neither, dimmed.
+ */
+@Composable
+private fun HeldButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    menu: @Composable ColumnScope.(close: () -> Unit) -> Unit,
+    content: @Composable () -> Unit,
+) {
+    var shown by remember { mutableStateOf(false) }
+    val haptics = LocalHapticFeedback.current
+    Box {
+        Box(
+            modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .combinedClickable(
+                    enabled = enabled, role = Role.Button,
+                    onLongClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        shown = true
+                    },
+                    onClick = onClick,
+                )
+                .alpha(if (enabled) 1f else 0.38f),
+            contentAlignment = Alignment.Center,
+        ) {
+            content()
+        }
+        DropdownMenu(expanded = shown, onDismissRequest = { shown = false }) { menu { shown = false } }
+    }
+}
+
+/**
+ * Back, or forward, in the page's own history. Held, it lists the pages
+ * that way, the nearest first, to go several steps at once.
+ */
+@Composable
+private fun HistoryButton(page: WebPage, forward: Boolean) {
+    HeldButton(
+        onClick = { if (forward) page.view.goForward() else page.view.goBack() },
+        enabled = if (forward) page.canGoForward else page.canGoBack,
+        menu = { close ->
+            // The list is the web view's, read as the menu opens.
+            val list = remember { page.view.copyBackForwardList() }
+            val at = list.currentIndex
+            val steps = if (forward) (at + 1 until list.size).toList() else (at - 1 downTo 0).toList()
+            for (index in steps.take(12)) {
+                val item = list.getItemAtIndex(index)
+                val site = Address.site(item.url)
+                DropdownMenuItem(
+                    text = {
+                        Column {
+                            Text(item.title?.ifEmpty { null } ?: site, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                site, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    },
+                    onClick = {
+                        close()
+                        page.view.goBackOrForward(index - at)
+                    },
+                )
+            }
+        },
+    ) {
+        Icon(
+            if (forward) Icons.AutoMirrored.Filled.ArrowForward else Icons.AutoMirrored.Filled.ArrowBack,
+            if (forward) "Forward" else "Back", tint = LocalContentColor.current,
         )
     }
 }
 
 /**
- * What can be done with the page in front, from a button of the narrow bar
- * (`floating`), whose menu has the page's way back nearest to it, or of the
- * wide one.
+ * The way to what can be done with the tab in front: a sheet (`TabSheet`).
+ * A button of the narrow bar (`floating`) or of the wide one.
  */
 @Composable
 fun PageMenu(browser: Browser, page: WebPage, floating: Boolean) {
     var shown by remember { mutableStateOf(false) }
-    val context = LocalContext.current
-    val tab = browser.frontTab
-
-    fun closing(action: () -> Unit): () -> Unit = {
-        shown = false
-        action()
-    }
-
-    @Composable
-    fun entry(label: String, icon: Painter, danger: Boolean = false, action: () -> Unit) = DropdownMenuItem(
-        text = { Text(label) },
-        leadingIcon = { Icon(icon, null) },
-        colors = if (danger) {
-            MenuDefaults.itemColors(textColor = MaterialTheme.colorScheme.error, leadingIconColor = MaterialTheme.colorScheme.error)
-        } else {
-            MenuDefaults.itemColors()
-        },
-        onClick = closing(action),
-    )
-
-    // In a chain: pinning the page in its tab's space, and making it a favorite there, unless it is already.
-    val space = browser.spaces.firstOrNull { it.id == tab?.space }?.takeIf { browser.sync.joined && browser.sync.sidebar != null && Address.isWeb(page.url) }
-    val canPin = space != null && space.pinned.none { (it.item as? RowItem.Page)?.page?.url == page.url }
-    val canFavor = space != null && space.favorites.none { it.url == page.url }
-
-    // As the wide bar's menu shows them; the narrow one's is the other way up.
-    val sections: List<@Composable () -> Unit> = listOfNotNull(
-        {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                IconButton(onClick = closing { page.view.goBack() }, enabled = page.canGoBack) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
-                }
-                IconButton(onClick = closing { page.view.goForward() }, enabled = page.canGoForward) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowForward, "Forward")
-                }
-                IconButton(onClick = closing(page::reload)) { Icon(Icons.Default.Refresh, "Reload") }
-            }
-        },
-        {
-            entry("Find on Page", painterResource(R.drawable.ic_find), action = page::startFinding)
-            TextSize(page)
-            DropdownMenuItem(
-                text = { Text("Desktop Site") },
-                leadingIcon = { Icon(painterResource(R.drawable.ic_desktop_site), null) },
-                trailingIcon = { Checkbox(checked = page.desktopSite, onCheckedChange = null) },
-                onClick = closing { page.askDesktopSite(!page.desktopSite) },
-            )
-        },
-        // Changes to the chain's sidebar (`Sync`).
-        if (space != null && (canPin || canFavor)) {
-            {
-                if (canPin) {
-                    entry("Pin in “${space.title}”", painterResource(R.drawable.ic_pin)) {
-                        browser.change { it.pin(page.url, page.title, space) }
-                    }
-                }
-                if (canFavor) {
-                    entry("Add to Favorites", painterResource(R.drawable.ic_space_star)) {
-                        browser.change { it.addFavorite(page.url, page.title, space) }
-                    }
-                }
-            }
-        } else {
-            null
-        },
-        {
-            entry("Share", rememberVectorPainter(Icons.Default.Share)) { share(context, page.url) }
-            entry("Copy Link", painterResource(R.drawable.ic_link)) { copy(context, page.url) }
-            if (tab != null && browser.sync.joined) {
-                entry("Send to Desktop", painterResource(R.drawable.ic_desktop)) { browser.sendToDesktop(tab) }
-            }
-        },
-        {
-            entry("New Tab", rememberVectorPainter(Icons.Default.Add), action = browser::newTab)
-            if (tab != null) entry("Close Tab", rememberVectorPainter(Icons.Default.Close), danger = true) { browser.close(tab) }
-        },
-    )
-
-    Box {
-        val button = @Composable { IconButton(onClick = { shown = true }) { Icon(Icons.Default.MoreVert, "More") } }
-        if (floating) Floating(content = button) else button()
-        DropdownMenu(expanded = shown, onDismissRequest = { shown = false }) {
-            (if (floating) sections.asReversed() else sections).forEachIndexed { i, section ->
-                if (i > 0) HorizontalDivider()
-                section()
-            }
-        }
-    }
+    val button = @Composable { IconButton(onClick = { shown = true }) { Icon(Icons.Default.MoreVert, "More") } }
+    if (floating) Floating(content = button) else button()
+    if (shown) TabSheet(browser, page) { shown = false }
 }
 
 /** Hand `url` to an app the reader picks. */
@@ -532,22 +758,6 @@ fun share(context: Context, url: String) {
 fun copy(context: Context, url: String) {
     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
     clipboard.setPrimaryClip(ClipData.newPlainText("Link", url))
-}
-
-/** Smaller and larger text, and the size now, which a tap resets. */
-@Composable
-private fun TextSize(page: WebPage) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onClick = { page.sizeText(-1) }, enabled = page.textSize > 50) {
-            Icon(painterResource(R.drawable.ic_text_smaller), "Smaller Text")
-        }
-        TextButton(onClick = page::resetTextSize, Modifier.weight(1f)) {
-            Text("${page.textSize} %", color = MaterialTheme.colorScheme.onSurface)
-        }
-        IconButton(onClick = { page.sizeText(1) }, enabled = page.textSize < 300) {
-            Icon(painterResource(R.drawable.ic_text_larger), "Larger Text")
-        }
-    }
 }
 
 /**

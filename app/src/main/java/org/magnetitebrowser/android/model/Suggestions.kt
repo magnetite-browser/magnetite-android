@@ -3,6 +3,7 @@ package org.magnetitebrowser.android.model
 import uniffi.magnetite_mobile_core.Page
 import uniffi.magnetite_mobile_core.RowItem
 import uniffi.magnetite_mobile_core.Space
+import uniffi.magnetite_mobile_core.Visit
 
 /** A row the address field offers while typing. */
 sealed interface Suggestion {
@@ -12,8 +13,10 @@ sealed interface Suggestion {
     data class Search(val url: String) : Suggestion
     /** A tab open here: show it. */
     data class Open(val tab: Tab) : Suggestion
-    /** A favorite, pinned or Today page of the chain: open it in its space. */
+    /** A favorite, pinned, Today or bookmarked page of the chain: open it in its space. */
     data class Chain(val page: Page, val space: Space) : Suggestion
+    /** A page visited before (`BrowsingHistory`): go there. */
+    data class Visited(val visit: Visit) : Suggestion
 
     val key: String
         get() = when (this) {
@@ -21,13 +24,14 @@ sealed interface Suggestion {
             is Search -> "search"
             is Open -> "tab ${tab.id}"
             is Chain -> "page ${space.id} ${page.id}"
+            is Visited -> "visit ${visit.id}"
         }
 }
 
 /**
  * What to offer for `text`: the address it is or a search for it first (the
- * other one next), then the open tabs and the chain's pages that match, best
- * first. Nothing for an empty text.
+ * other one next), then the open tabs, the chain's pages and the pages
+ * visited that match, best first. Nothing for an empty text.
  */
 fun Browser.suggestions(text: String): List<Suggestion> {
     val query = text.trim().lowercase()
@@ -38,7 +42,9 @@ fun Browser.suggestions(text: String): List<Suggestion> {
     if (address != null) rows += address
     if (search != null) rows += search
 
+    // Private tabs only while in the private space, and only there.
     val open = tabs
+        .filter { isPrivate(it) == (space.id == Browser.PRIVATE_SPACE.id) }
         .mapNotNull { tab -> match(query, tab.title, tab.url)?.let { tab to it } }
         .sortedByDescending { it.second }
         .take(3)
@@ -50,7 +56,8 @@ fun Browser.suggestions(text: String): List<Suggestion> {
     val pages = mutableListOf<Pair<Suggestion.Chain, Int>>()
     for (space in spaces) {
         val pinned = space.pinned.mapNotNull { (it.item as? RowItem.Page)?.page }
-        for (page in space.favorites + pinned + space.today) {
+        val bookmarks = space.bookmarks.mapNotNull { (it.item as? RowItem.Page)?.page }
+        for (page in space.favorites + pinned + space.today + bookmarks) {
             if (page.url in seen) continue
             val score = match(query, page.title, page.url) ?: continue
             seen += page.url
@@ -58,6 +65,7 @@ fun Browser.suggestions(text: String): List<Suggestion> {
         }
     }
     rows += pages.sortedByDescending { it.second }.take(6).map { it.first }
+    rows += history.suggestions(query, 8).filter { it.url !in seen }.take(4).map(Suggestion::Visited)
     return rows
 }
 

@@ -34,9 +34,10 @@ class OpenLinkTest {
         // A link while Settings is open opens over it.
         if (!device.hasObject(By.desc("Settings"))) tap(By.desc("Tabs"))
         tap(By.desc("Settings"))
-        find(By.text("Default Browser"))
+        tap(By.text("General"))
+        find(By.text("Make Default Browser…"))
         open("https://iana.org/")
-        assertTrue(device.wait(Until.gone(By.text("Default Browser")), 5_000))
+        assertTrue(device.wait(Until.gone(By.text("Make Default Browser…")), 5_000))
         find(By.text("iana.org"), 30_000)
 
         // Both are open: close them, and any tab an earlier test left.
