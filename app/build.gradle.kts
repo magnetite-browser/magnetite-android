@@ -7,7 +7,10 @@ plugins {
 
 android {
     namespace = "org.magnetitebrowser.android"
-    compileSdk = 37
+    // Compose 1.13 (BOM 2026.12) asks for the 37.1 APIs or later.
+    compileSdk {
+        version = release(37) { minorApiLevel = 2 }
+    }
 
     defaultConfig {
         applicationId = "org.magnetitebrowser.android"
