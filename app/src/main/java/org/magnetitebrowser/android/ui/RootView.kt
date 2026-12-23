@@ -323,7 +323,16 @@ private fun PageView(browser: Browser, page: WebPage, modifier: Modifier = Modif
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 // The view outlives what showed it last.
-                factory = { page.view.also { (it.parent as? ViewGroup)?.removeView(it) } },
+                factory = {
+                    page.view.also { view ->
+                        (view.parent as? ViewGroup)?.removeView(view)
+                        // Compose defaults to wrap-content; without match-parent, CSS vh is 0.
+                        view.layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                        )
+                    }
+                },
             )
         }
         page.failure?.let { failure ->

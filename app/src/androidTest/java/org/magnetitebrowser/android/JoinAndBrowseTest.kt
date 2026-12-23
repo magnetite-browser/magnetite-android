@@ -96,16 +96,20 @@ class JoinAndBrowseTest {
         find(By.desc("Wikipedia"))
 
         tapShown(By.desc("Example"))
-        find(By.textContains("Learn more"), 30_000)
+        find(By.textStartsWith("This domain"), 30_000)
         assertTrue(has(By.text("example.org")))
         keep("3-page")
 
-        // Holding a link offers to open it behind the page in front.
+        // Holding a link offers to open it behind the page in front. The
+        // page's only link is below what a phone shows at first.
+        swipePage(up = true)
         find(By.textContains("Learn more")).longClick()
         find(By.text("Open in Background"))
         keep("3-link-menu")
         tap(By.text("Open in Background"))
         assertTrue(device.wait(Until.gone(By.text("Open in Background")), 5_000))
+        // Back at the top, the bar shows its buttons again.
+        swipePage(up = false)
         assertTrue(has(By.text("example.org")))
 
         // The site's sheet, at the address: the text size changes step by
@@ -266,7 +270,7 @@ class JoinAndBrowseTest {
 
         // Picking a page from the sidebar ends the typing.
         tap(By.desc("Example"))
-        find(By.textContains("Learn more"), 30_000)
+        find(By.textStartsWith("This domain"), 30_000)
         assertTrue(device.wait(Until.gone(By.text("rust-lang.org · Home")), 5_000))
         // The page is open and the sidebar still there, with its card.
         assertTrue(has(By.desc("Wikipedia")))
@@ -316,6 +320,15 @@ class JoinAndBrowseTest {
         device.waitForIdle()
         Thread.sleep(1_000)
         device.findObjects(what).first { it.visibleBounds.centerX() in 1 until device.displayWidth - 1 }.click()
+    }
+
+    /** Scroll the page in front with a finger that moves `up` or down over it. */
+    private fun swipePage(up: Boolean) {
+        val (low, high) = device.displayHeight * 7 / 10 to device.displayHeight * 3 / 10
+        val x = device.displayWidth / 2
+        device.swipe(x, if (up) low else high, x, if (up) high else low, 10)
+        // The page rolls on for a moment, and the bar changes with it.
+        Thread.sleep(1_500)
     }
 
     private fun has(what: BySelector) = device.hasObject(what)
